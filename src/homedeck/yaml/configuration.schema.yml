@@ -610,6 +610,9 @@ properties:
         entity_id:
           $ref: '#/$defs/EntityId'
           description: Light whose brightness the dial controls
+        name:
+          type: string
+          description: Label for the on-deck brightness readout (default the light's friendly_name)
         step:
           type: integer
           minimum: 1

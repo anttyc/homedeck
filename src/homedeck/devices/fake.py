@@ -89,6 +89,9 @@ class FakeDeckDevice(DeckDevice):
     def set_small_window_data(self, data, force=False):
         self._small_window_data = data
 
+    def show_readout(self, label: str, pct: int):
+        self._log('readout', f'{label} {pct}%')
+
     def set_small_window_mode(self, mode):
         self._log('small window mode', mode)
 

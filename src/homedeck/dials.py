@@ -17,6 +17,7 @@ off) through a per-light CoalescingThrottle.
 from __future__ import annotations
 
 import time
+import traceback
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
@@ -41,6 +42,7 @@ class DialConfig:
     entity_id: str
     step: int = DEFAULT_STEP
     min_interval: Optional[float] = None  # None = global dial_min_interval
+    name: Optional[str] = None  # readout label; default: HA friendly_name
     press_action: Optional[DialActionConfig] = None
 
     def __post_init__(self):
@@ -75,7 +77,9 @@ class DialController:
         throttle: CoalescingThrottle,
         get_state: Callable[[str], Optional[dict]],
         clock: Callable[[], float] = time.monotonic,
+        on_target: Optional[Callable[[DialConfig, int], None]] = None,
     ):
+        self._on_target = on_target
         self._configs = {c.dial: c for c in configs}
         self._throttle = throttle
         self._get_state = get_state
@@ -91,6 +95,12 @@ class DialController:
             if config.min_interval is None:
                 config.min_interval = default_min_interval
         return DialController(configs=configs, **kwargs)
+
+    def label(self, config: DialConfig) -> str:
+        if config.name:
+            return config.name
+        state = self._get_state(config.entity_id) or {}
+        return (state.get('attributes') or {}).get('friendly_name') or config.entity_id
 
     def get_config(self, dial: int) -> Optional[DialConfig]:
         return self._configs.get(dial)
@@ -116,6 +126,13 @@ class DialController:
 
             self._last_input[entity_id] = now
             target = max(0, min(100, base + action.delta * config.step))
+            if self._on_target:
+                # Local feedback right away (also at the 0/100 limits); the HA call below is throttled
+                try:
+                    self._on_target(config, target)
+                except Exception:
+                    traceback.print_exc()
+
             if target == base and entity_id in self._targets:
                 return None  # already at 0 or 100
 

@@ -23,7 +23,7 @@ from enum import Enum
 from typing import Optional
 
 from strmdck.device import DeckDevice
-from strmdck.devices.ulanzi_d200 import UlanziD200Device
+from strmdck.devices.ulanzi_d200 import SmallWindowMode, UlanziD200Device
 from strmdck.utils import compress_folder, random_string
 
 HEADER = b'\x7c\x7c'
@@ -37,6 +37,36 @@ SMALL_WINDOW_SIZE = (458, 196)
 GENERATED_ICONS_DIR = os.path.join('.cache', 'icons', '_generated')
 BLANK_KEY_ICON = '_d200x_blank_key.png'
 BLANK_WINDOW_ICON = '_d200x_blank_window.png'
+
+
+# Brightness readout in the small window while a dial turns
+READOUT_HOLD = 2.0         # seconds after the last turn before the clock comes back
+READOUT_FRAME = 0.1        # at most 10 uploads/s; newer values replace older ones
+READOUT_ICON = '_d200x_readout_{n}.png'
+READOUT_FONT = os.path.join('assets', 'fonts', 'Roboto-SemiBold.ttf')
+
+
+def render_readout(label: str, pct: int, path: str) -> None:
+    """Draw '<label>' / '<pct> %' and a bar on a black 458x196 image."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    def font(size):
+        try:
+            return ImageFont.truetype(READOUT_FONT, size)
+        except OSError:
+            return ImageFont.load_default(size=size)
+
+    width, height = SMALL_WINDOW_SIZE
+    img = Image.new('RGB', (width, height), (0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.text((24, 16), label[:28], fill=(170, 170, 170), font=font(30))
+    draw.text((24, 52), f'{pct}%', fill=(255, 255, 255), font=font(84))
+    bar_y = height - 34
+    draw.rounded_rectangle((24, bar_y, width - 24, bar_y + 16), radius=8, fill=(50, 50, 50))
+    if pct > 0:
+        draw.rounded_rectangle((24, bar_y, 24 + round((width - 48) * pct / 100), bar_y + 16), radius=8, fill=(255, 196, 0))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    img.save(path)
 
 
 def _ensure_blank_icon(name: str, size) -> str:
@@ -106,6 +136,62 @@ class UlanziD200XDevice(UlanziD200Device):
     DECK_NAME = 'Ulanzi Creative Deck D200X'
     DIAL_COUNT = DIAL_COUNT
 
+    def __init__(self, hid_device, *, clock=time.monotonic, sleep=asyncio.sleep):
+        super().__init__(hid_device)
+        self._clock = clock
+        self._sleep = sleep
+        self._readout = None          # (label, pct) wanted on screen
+        self._readout_until = 0.0
+        self._readout_task = None
+        self._readout_frame = 0
+
+    # ---- brightness readout (local only, no HA traffic) ----
+    @property
+    def readout_active(self) -> bool:
+        return self._readout_task is not None and not self._readout_task.done()
+
+    def show_readout(self, label: str, pct: int) -> None:
+        """Show '<label> <pct>%' in the small window now; the clock returns READOUT_HOLD s after the last call."""
+        self._readout = (label, int(pct))
+        self._readout_until = self._clock() + READOUT_HOLD
+        if not self.readout_active:
+            self._readout_task = asyncio.get_running_loop().create_task(self._readout_loop())
+
+    def _send_window(self, icon: str, mode: SmallWindowMode) -> None:
+        self.set_buttons({SMALL_WINDOW_INDEX: {'icon': icon, 'small_view_mode': mode.value}}, update_only=True)
+        self.set_small_window_data({'mode': mode}, force=True)
+
+    async def _readout_loop(self) -> None:
+        shown = None
+        while True:
+            if self._readout != shown:
+                shown = self._readout
+                self._readout_frame = (self._readout_frame + 1) % 2
+                name = READOUT_ICON.format(n=self._readout_frame)  # alternate names so the deck sees a new file
+                render_readout(shown[0], shown[1], os.path.join(GENERATED_ICONS_DIR, name))
+                self._send_window(name, SmallWindowMode.BACKGROUND)
+                await self._sleep(READOUT_FRAME)
+                continue
+
+            remaining = self._readout_until - self._clock()
+            if remaining <= 0:
+                break
+            await self._sleep(min(remaining, READOUT_FRAME))
+
+        self._readout = None
+        self._send_window(_ensure_blank_icon(BLANK_WINDOW_ICON, SMALL_WINDOW_SIZE), self._small_window_mode)
+
+    def keep_alive(self):
+        if self.readout_active:
+            # Keep-alive carries the window mode; don't flip back to the clock mid-readout
+            self.set_small_window_data({'mode': SmallWindowMode.BACKGROUND})
+        else:
+            super().keep_alive()
+
+    def restore_small_window(self):
+        if not self.readout_active:
+            super().restore_small_window()
+
     def _parse_input(self, inp):
         report = bytes(inp)
         if is_dial_report(report):
@@ -134,7 +220,7 @@ class UlanziD200XDevice(UlanziD200Device):
             row, col = divmod(button_index, self.BUTTON_COLS)
             data = {'State': 0, 'ViewParam': [{}]}
             if button_index == SMALL_WINDOW_INDEX:
-                data['SmallViewMode'] = self._small_window_mode.value
+                data['SmallViewMode'] = (button or {}).get('small_view_mode', self._small_window_mode.value)
             if button:
                 if 'name' in button and button_index != SMALL_WINDOW_INDEX:
                     data['ViewParam'][0]['Text'] = button['name']

@@ -256,3 +256,75 @@ def test_example_config_validates():
         example = yaml.safe_load(fp)
     from homedeck.utils import deep_merge
     jsonschema.validate(deep_merge(copy.deepcopy(base), example), schema)
+
+
+# ---- on-deck brightness readout ----
+
+def test_readout_fires_every_detent_without_extra_ha_calls():
+    states = {'light.a': {'state': 'on', 'attributes': {'brightness': 128, 'friendly_name': 'Ceiling'}}}
+    shown = []
+    clock = Clock()
+    sent = []
+
+    async def send(call):
+        sent.append(call)
+
+    async def main():
+        throttle = CoalescingThrottle(send, clock=clock, sleep=lambda s: asyncio.sleep(0))
+        controller = DialController.from_config(
+            [dict(dial=1, entity_id='light.a')], throttle=throttle, get_state=states.get, clock=clock,
+            on_target=lambda config, pct: shown.append((controller.label(config), pct)),
+        )
+        for _ in range(12):
+            controller.handle(DialAction(1, DialEvent.ROTATE_RIGHT))
+        await throttle.drain()
+        return controller
+
+    asyncio.run(main())
+    # 50 % + 12 detents of 5 %: every detent shown at once, clamped at 100
+    assert [p for _, p in shown] == [55, 60, 65, 70, 75, 80, 85, 90, 95, 100, 100, 100]
+    assert shown[0][0] == 'Ceiling'
+    assert len(sent) == 1 and sent[0].service_data['brightness_pct'] == 100  # coalesced HA traffic
+
+
+def test_readout_label_prefers_config_name():
+    controller = DialController.from_config(
+        [dict(dial=1, entity_id='light.a', name='Desk')], throttle=CoalescingThrottle(lambda c: None),
+        get_state=lambda e: {'attributes': {'friendly_name': 'Ignored'}},
+    )
+    assert controller.label(controller.get_config(1)) == 'Desk'
+
+
+def test_device_readout_coalesces_frames_and_restores_clock(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    clock = Clock()
+
+    async def fake_sleep(seconds):
+        clock.now += seconds
+        await asyncio.sleep(0)
+
+    device = UlanziD200XDevice(FakeHid([]), clock=clock, sleep=fake_sleep)
+    uploads, window_modes = [], []
+    monkeypatch.setattr(device, '_write_packet', lambda packets: None)
+    real_build = device.build_manifest
+    monkeypatch.setattr(device, 'build_manifest', lambda b: uploads.append(real_build(b)) or uploads[-1])
+    real_window = device.set_small_window_data
+    monkeypatch.setattr(device, 'set_small_window_data',
+                        lambda data, force=False: window_modes.append(data['mode'].value) or real_window(data, force))
+
+    async def main():
+        for pct in (55, 60, 65):        # three detents in the same instant
+            device.show_readout('Ceiling', pct)
+        await asyncio.sleep(0)
+        assert device.readout_active
+        await device._readout_task
+
+    asyncio.run(main())
+    # one frame for the burst (latest value), then back to the clock
+    assert [list(m) for m in uploads] == [['3_2'], ['3_2']]
+    assert uploads[0]['3_2']['SmallViewMode'] == 2              # background mode while showing
+    assert uploads[0]['3_2']['ViewParam'][0]['Icon'].startswith('icons/_d200x_readout_')
+    assert uploads[1]['3_2']['SmallViewMode'] == 1              # clock again
+    assert uploads[1]['3_2']['ViewParam'][0]['Icon'] == 'icons/_d200x_blank_window.png'
+    assert window_modes == [2, 1]
+    assert clock.now >= 2.0                                     # held ~READOUT_HOLD after last turn

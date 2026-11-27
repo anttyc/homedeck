@@ -112,10 +112,16 @@ class HomeDeck:
             default_min_interval=configuration.dial_min_interval,
             throttle=self._dial_throttle,
             get_state=lambda entity_id: self._ha.all_states.get(entity_id) if self._ha else None,
+            on_target=self._show_dial_readout,
         )
 
         self.page_go_to('$root', 1, append_stack=True)
         return True
+
+    def _show_dial_readout(self, config, pct: int):
+        show = getattr(self._device, 'show_readout', None)
+        if show and self._dials:
+            show(self._dials.label(config), pct)
 
     async def _send_service_call(self, call: ServiceCall):
         print('🎛️', call.domain, call.service, call.service_data)
