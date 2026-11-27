@@ -5,6 +5,9 @@
 
 A lightweight Python library to control Home Assistant using Stream Deck-like devices. It's designed to run on a less powerful Linux SBC (like Raspberry Pi Zero 2W, OrangePi Zero 2W...) with a deck connected so you can put it anywhere in the house.
 
+> [!NOTE]
+> **This fork** adds Ulanzi D200X support (dials, a fake keyboard deck, per-light throttling). See [guides/d200x.md](guides/d200x.md).
+
 ### Features
 - ✅ Easy to use, syntax is similar to Home Assistant and CSS
 - 🛠️ Highly customizable with YAML configuration

@@ -1,0 +1,5 @@
+# Ulanzi D200 / D200X (both report 2207:0019)
+# Copy to /etc/udev/rules.d/ then: sudo udevadm control --reload-rules && sudo udevadm trigger
+# Lets a non-root user open the HID interfaces (hidraw) used by HomeDeck.
+SUBSYSTEM=="usb", ATTRS{idVendor}=="2207", ATTRS{idProduct}=="0019", MODE="0660", GROUP="plugdev"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="2207", ATTRS{idProduct}=="0019", MODE="0660", GROUP="plugdev"
