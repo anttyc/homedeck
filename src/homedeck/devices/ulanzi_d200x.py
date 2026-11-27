@@ -13,19 +13,39 @@ extra input reports for the dials (see docs/d200x-protocol.md):
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import shutil
 import struct
+import time
 from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
 
 from strmdck.device import DeckDevice
 from strmdck.devices.ulanzi_d200 import UlanziD200Device
+from strmdck.utils import compress_folder, random_string
 
 HEADER = b'\x7c\x7c'
 CMD_INPUT = 0x0101
 KIND_DIAL = 0x02
 DIAL_INDEX_BASE = 0x11
 DIAL_COUNT = 3
+
+SMALL_WINDOW_INDEX = 13
+SMALL_WINDOW_SIZE = (458, 196)
+GENERATED_ICONS_DIR = os.path.join('.cache', 'icons', '_generated')
+BLANK_KEY_ICON = '_d200x_blank_key.png'
+BLANK_WINDOW_ICON = '_d200x_blank_window.png'
+
+
+def _ensure_blank_icon(name: str, size) -> str:
+    path = os.path.join(GENERATED_ICONS_DIR, name)
+    if not os.path.exists(path):
+        from PIL import Image
+        os.makedirs(GENERATED_ICONS_DIR, exist_ok=True)
+        Image.new('RGB', size, (0, 0, 0)).save(path)
+    return name
 
 
 class DialEvent(Enum):
@@ -92,6 +112,77 @@ class UlanziD200XDevice(UlanziD200Device):
             return parse_dial_report(report)
 
         return super()._parse_input(inp)
+
+    def set_buttons(self, buttons, *, update_only=False):
+        if not update_only:
+            # The firmware keeps the old image of any key missing from a full-page
+            # manifest, so send every key: unconfigured ones get a black tile.
+            # The wide key 14 (small window) gets a black background; otherwise
+            # the firmware draws the clock over its built-in Ulanzi logo.
+            buttons = dict(buttons)
+            for index in range(self.BUTTON_COUNT):
+                if not buttons.get(index):
+                    buttons[index] = {'icon': _ensure_blank_icon(BLANK_KEY_ICON, (self.ICON_WIDTH, self.ICON_HEIGHT))}
+            buttons.setdefault(SMALL_WINDOW_INDEX, {'icon': _ensure_blank_icon(BLANK_WINDOW_ICON, SMALL_WINDOW_SIZE)})
+
+        return super().set_buttons(buttons, update_only=update_only)
+
+    def build_manifest(self, buttons) -> dict:
+        manifest = {}
+        for button_index, button in buttons.items():
+            button_index = int(button_index)
+            row, col = divmod(button_index, self.BUTTON_COLS)
+            data = {'State': 0, 'ViewParam': [{}]}
+            if button_index == SMALL_WINDOW_INDEX:
+                data['SmallViewMode'] = self._small_window_mode.value
+            if button:
+                if 'name' in button and button_index != SMALL_WINDOW_INDEX:
+                    data['ViewParam'][0]['Text'] = button['name']
+                if 'icon' in button:
+                    data['ViewParam'][0]['Icon'] = f'icons/{button["icon"]}'
+            manifest[f'{col}_{row}'] = data
+        return manifest
+
+    def _prepare_zip(self, buttons) -> bool:
+        # Same as the D200 version, but the manifest also carries the small
+        # window's SmallViewMode.
+        shutil.rmtree('.build', ignore_errors=True)
+        page_path = os.path.join('.build', 'page')
+        os.makedirs(os.path.join(page_path, 'icons'), exist_ok=True)
+
+        for button in buttons.values():
+            if button and 'icon' in button:
+                shutil.copyfile(os.path.join(GENERATED_ICONS_DIR, button['icon']), os.path.join(page_path, 'icons', button['icon']))
+
+        with open(os.path.join(page_path, 'manifest.json'), 'w') as fp:
+            json.dump(self.build_manifest(buttons), fp, sort_keys=True, separators=(',', ':'), indent=2)
+
+        # The deck mis-handles chunks whose byte at 1016 + n*1024 is 0x00 or 0x7c;
+        # pad with a dummy file until no chunk boundary hits one (see strmdck).
+        invalid_bytes = (b'\x00', b'\x7c')
+        dummy_str = ''
+        retries = 0
+        while True:
+            if retries:
+                dummy_str += random_string(8 * retries)
+                with open(os.path.join(page_path, 'dummy.txt'), 'w') as fp:
+                    fp.write(dummy_str)
+            compress_folder(page_path, '.build.zip', 1)
+            size = os.path.getsize('.build.zip')
+            with open('.build.zip', 'rb') as fp:
+                valid = True
+                for i in range(1016, size, 1024):
+                    fp.seek(i)
+                    if fp.read(1) in invalid_bytes:
+                        valid = False
+                        break
+            if valid:
+                break
+            retries += 1
+            time.sleep(0.01)
+
+        shutil.move('.build.zip', os.path.join('.build', 'build.zip'))
+        return True
 
     async def read_packet(self, length=1024):
         # Fast dial spins send a report every ~30-40 ms. Drain everything that

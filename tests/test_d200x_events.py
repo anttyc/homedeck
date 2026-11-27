@@ -191,3 +191,38 @@ def test_press_action_and_unmapped_events():
         assert controller.handle(DialAction(1, DialEvent.PRESSED_ROTATE)) is None
         assert controller.handle(DialAction(2, DialEvent.ROTATE_RIGHT)) is None  # dial 2 not configured
     asyncio.run(main())
+
+
+# ---- full-page uploads blank unconfigured keys (firmware keeps stale images otherwise) ----
+
+def test_full_page_manifest_covers_every_key(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    device = UlanziD200XDevice(FakeHid([]))
+    captured = {}
+    monkeypatch.setattr(device, '_write_packet', lambda packets: captured.setdefault('packets', packets))
+    real_build = device.build_manifest
+    monkeypatch.setattr(device, 'build_manifest', lambda b: captured.setdefault('manifest', real_build(b)))
+
+    import os
+    os.makedirs('.cache/icons/_generated')
+    from PIL import Image
+    Image.new('RGB', (196, 196)).save('.cache/icons/_generated/relax.png')
+
+    device.set_buttons({0: {'name': 'Relax', 'icon': 'relax.png'}})
+    manifest = captured['manifest']
+    assert len(manifest) == 14
+    assert manifest['0_0']['ViewParam'][0] == {'Text': 'Relax', 'Icon': 'icons/relax.png'}
+    assert manifest['1_0']['ViewParam'][0]['Icon'] == 'icons/_d200x_blank_key.png'
+    assert manifest['3_2']['SmallViewMode'] == 1  # clock, on our black background
+    assert manifest['3_2']['ViewParam'][0]['Icon'] == 'icons/_d200x_blank_window.png'
+
+
+def test_partial_update_only_sends_changed_keys(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    device = UlanziD200XDevice(FakeHid([]))
+    captured = {}
+    monkeypatch.setattr(device, '_write_packet', lambda packets: None)
+    real_build = device.build_manifest
+    monkeypatch.setattr(device, 'build_manifest', lambda b: captured.setdefault('manifest', real_build(b)))
+    device.set_buttons({2: {'name': 'X'}}, update_only=True)
+    assert list(captured['manifest']) == ['2_0']
