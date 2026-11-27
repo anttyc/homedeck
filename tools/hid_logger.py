@@ -44,6 +44,7 @@ def main():
     ap.add_argument('--seconds', type=float, default=60)
     ap.add_argument('--out')
     ap.add_argument('--no-keepalive', action='store_true')
+    ap.add_argument('--test-images', action='store_true', help='push numbered images to keys 1-13 first (writes .cache/.build in CWD)')
     args = ap.parse_args()
 
     devices = {}
@@ -61,6 +62,25 @@ def main():
     proto = devices.get(0)
     if proto:
         proto.write(build(0x0003))
+    if proto and args.test_images:
+        import asyncio
+
+        from image_test import make_icon
+        from strmdck.devices.ulanzi_d200 import UlanziD200Device
+
+        async def push():
+            deck = UlanziD200Device(proto)
+            deck._hid_device = proto
+            await deck._write_packet_async(build(0x000a, b'80')[1:])
+            deck._prepare_zip({i: {'name': f'Key {i + 1}', 'icon': make_icon(i + 1)} for i in range(13)})
+            with open('.build/build.zip', 'rb') as fp:
+                data = fp.read()
+            first = bytearray(build(0x0001, data[:1016])[1:])
+            first[4:8] = struct.pack('<I', len(data))
+            pkts = [bytes(first)] + [data[i:i + 1024].ljust(1024, b'\x00') for i in range(1016, len(data), 1024)]
+            for pkt in pkts:
+                proto.write(b'\x00' + pkt)
+        asyncio.run(push())
 
     last_keepalive = 0
     end = time.time() + args.seconds
