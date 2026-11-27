@@ -1,0 +1,29 @@
+# Example HomeDeck configuration for the Ulanzi D200X.
+# Copy to assets/configuration.yml and run with DECK_MODEL=d200x
+# (or DECK_MODEL=fake to try it with the keyboard).
+#
+# Entity IDs below exist in Home Assistant's demo integration plus the
+# "Relax" test scene; replace them with your Yeelights / scenes.
+
+brightness: 80
+
+pages:
+  $root:
+    buttons:
+      # Key 1: activate a scene
+      - name: Relax
+        entity_id: scene.relax
+        icon: mdi:sofa
+        tap_action:
+          action: scene.turn_on
+
+dials:
+  # Dial 1 (leftmost): brightness of one light, 5 % per detent.
+  # Calls are coalesced and spaced >= 1.2 s apart per light (Yeelight: 60/min),
+  # and the final value is always sent when turning stops.
+  - dial: 1
+    entity_id: light.ceiling_lights
+    step: 5
+    min_interval: 1.2
+    press_action:
+      action: light.toggle
