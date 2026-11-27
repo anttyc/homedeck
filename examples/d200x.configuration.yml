@@ -17,13 +17,18 @@ pages:
         tap_action:
           action: scene.turn_on
 
+# Minimum seconds between dial commands to the same light (default 1.2).
+# Yeelight allows 60 commands/min per bulb: keep this >= 1.0 unless the bulb
+# has music mode enabled in HA's Yeelight integration (then e.g. 0.3 works).
+dial_min_interval: 1.2
+
 dials:
   # Dial 1 (leftmost): brightness of one light, 5 % per detent.
-  # Calls are coalesced and spaced >= 1.2 s apart per light (Yeelight: 60/min),
+  # Calls are coalesced and spaced >= min_interval apart per light,
   # and the final value is always sent when turning stops.
   - dial: 1
     entity_id: light.ceiling_lights
     step: 5
-    min_interval: 1.2
+    min_interval: 1.2   # optional per-dial override of dial_min_interval (>= 1.0 without music mode)
     press_action:
       action: light.toggle

@@ -6,7 +6,8 @@ Configuration (assets/configuration.yml):
       - dial: 1                       # 1 = leftmost
         entity_id: light.living_room
         step: 5                       # brightness % per detent (default 5)
-        min_interval: 1.2             # seconds between calls to this light (default 1.2)
+        min_interval: 1.2             # seconds between calls to this light
+                                      # (default: top-level dial_min_interval, itself 1.2)
         press_action:                 # optional, same shape as a button tap_action
           action: light.toggle
 
@@ -39,7 +40,7 @@ class DialConfig:
     dial: int
     entity_id: str
     step: int = DEFAULT_STEP
-    min_interval: float = DEFAULT_MIN_INTERVAL
+    min_interval: Optional[float] = None  # None = global dial_min_interval
     press_action: Optional[DialActionConfig] = None
 
     def __post_init__(self):
@@ -84,8 +85,12 @@ class DialController:
         self._last_input: Dict[str, float] = {}
 
     @staticmethod
-    def from_config(raw: Optional[list], **kwargs) -> 'DialController':
-        return DialController(configs=[DialConfig(**c) for c in (raw or [])], **kwargs)
+    def from_config(raw: Optional[list], *, default_min_interval: float = DEFAULT_MIN_INTERVAL, **kwargs) -> 'DialController':
+        configs = [DialConfig(**c) for c in (raw or [])]
+        for config in configs:
+            if config.min_interval is None:
+                config.min_interval = default_min_interval
+        return DialController(configs=configs, **kwargs)
 
     def get_config(self, dial: int) -> Optional[DialConfig]:
         return self._configs.get(dial)

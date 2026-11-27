@@ -590,6 +590,11 @@ properties:
         '\$page.next':
           position: 3
 
+  dial_min_interval:
+    type: number
+    minimum: 0.1
+    description: Default minimum seconds between dial calls per light (default 1.2). Yeelight allows 60 commands/min, so keep >= 1.0 unless music mode is enabled
+
   dials:
     description: D200X dial mappings (ignored on the D200)
     type: array
@@ -612,8 +617,8 @@ properties:
           description: Brightness percent per detent (default 5)
         min_interval:
           type: number
-          minimum: 1
-          description: Minimum seconds between calls to this light (default 1.2; Yeelight allows 60/min)
+          minimum: 0.1
+          description: Minimum seconds between calls to this light (default dial_min_interval). Keep >= 1.0 unless Yeelight music mode is on
         press_action:
           type: object
           additionalProperties: false

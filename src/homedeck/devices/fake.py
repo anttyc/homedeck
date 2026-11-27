@@ -15,6 +15,7 @@ handled the same way, so scripted sessions work too.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import sys
 import threading
 from typing import Dict, Optional, Tuple, Union
@@ -128,9 +129,15 @@ class FakeDeckDevice(DeckDevice):
     def _start_reader(self, loop: asyncio.AbstractEventLoop):
         stream = self._stream
 
-        def submit(char):
+        def submit(char) -> bool:
             # Wait for each key to finish (incl. hold delay) so events stay in order
-            asyncio.run_coroutine_threadsafe(self.handle_char(char), loop).result()
+            if self._closed or loop.is_closed():
+                return False
+            try:
+                asyncio.run_coroutine_threadsafe(self.handle_char(char), loop).result()
+            except (RuntimeError, concurrent.futures.CancelledError):
+                return False  # event loop shut down
+            return True
 
         def reader():
             is_tty = hasattr(stream, 'isatty') and stream.isatty()
@@ -145,13 +152,14 @@ class FakeDeckDevice(DeckDevice):
                         char = stream.read(1)
                         if not char:
                             break
-                        submit(char)
+                        if not submit(char):
+                            break
                 finally:
                     termios.tcsetattr(fd, termios.TCSADRAIN, old)
             else:
                 for line in stream:
-                    for char in line:
-                        submit(char)
+                    if not all(submit(char) for char in line):
+                        break
 
         threading.Thread(target=reader, name='fake-deck-keyboard', daemon=True).start()
 

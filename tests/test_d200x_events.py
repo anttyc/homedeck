@@ -226,3 +226,33 @@ def test_partial_update_only_sends_changed_keys(tmp_path, monkeypatch):
     monkeypatch.setattr(device, 'build_manifest', lambda b: captured.setdefault('manifest', real_build(b)))
     device.set_buttons({2: {'name': 'X'}}, update_only=True)
     assert list(captured['manifest']) == ['2_0']
+
+
+def test_min_interval_defaults_to_global_and_can_be_overridden():
+    throttle = CoalescingThrottle(lambda c: None)
+    controller = DialController.from_config(
+        [dict(dial=1, entity_id='light.a'), dict(dial=2, entity_id='light.b', min_interval=2.0)],
+        default_min_interval=0.3, throttle=throttle, get_state=lambda e: None,
+    )
+    assert controller.get_config(1).min_interval == 0.3
+    assert controller.get_config(2).min_interval == 2.0
+    assert DialController.from_config([dict(dial=1, entity_id='light.a')], throttle=throttle,
+                                      get_state=lambda e: None).get_config(1).min_interval == 1.2
+
+
+def test_example_config_validates():
+    import copy
+    import os
+
+    import jsonschema
+    import yaml
+
+    root = os.path.dirname(os.path.dirname(__file__))
+    with open(os.path.join(root, 'src/homedeck/yaml/configuration.schema.yml')) as fp:
+        schema = yaml.safe_load(fp)
+    with open(os.path.join(root, 'src/homedeck/yaml/configuration.base.yml')) as fp:
+        base = yaml.safe_load(fp)
+    with open(os.path.join(root, 'examples/d200x.configuration.yml')) as fp:
+        example = yaml.safe_load(fp)
+    from homedeck.utils import deep_merge
+    jsonschema.validate(deep_merge(copy.deepcopy(base), example), schema)

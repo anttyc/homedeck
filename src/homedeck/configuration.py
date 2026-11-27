@@ -55,6 +55,10 @@ class Configuration:
         return self._config.dials
 
     @property
+    def dial_min_interval(self):
+        return self._config.dial_min_interval
+
+    @property
     def sleep(self):
         return self._config.sleep
 

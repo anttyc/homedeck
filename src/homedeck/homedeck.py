@@ -109,6 +109,7 @@ class HomeDeck:
 
         self._dials = DialController.from_config(
             configuration.dials,
+            default_min_interval=configuration.dial_min_interval,
             throttle=self._dial_throttle,
             get_state=lambda entity_id: self._ha.all_states.get(entity_id) if self._ha else None,
         )
