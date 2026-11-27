@@ -1,0 +1,193 @@
+import asyncio
+import struct
+
+import pytest
+from strmdck.device import ButtonAction
+
+from homedeck.devices.fake import FakeDeckDevice, map_key
+from homedeck.devices.ulanzi_d200x import DialAction, DialEvent, UlanziD200XDevice, parse_dial_report
+from homedeck.dials import DialController, ServiceCall, current_brightness_pct
+from homedeck.throttle import CoalescingThrottle
+
+
+def report(state, index, kind, value):
+    pkt = bytearray(1024)
+    pkt[0:2] = b'\x7c\x7c'
+    pkt[2:4] = struct.pack('>H', 0x0101)
+    pkt[4:8] = struct.pack('<I', 1014)
+    pkt[8:12] = bytes([state, index, kind, value])
+    return bytes(pkt)
+
+
+# ---- raw report parsing (values from docs/d200x-protocol.md captures) ----
+
+@pytest.mark.parametrize('index, dial', [(0x11, 1), (0x12, 2), (0x13, 3)])
+@pytest.mark.parametrize('value, event', [
+    (0x03, DialEvent.ROTATE_RIGHT),
+    (0x02, DialEvent.ROTATE_LEFT),
+    (0x01, DialEvent.PRESS),
+    (0x05, DialEvent.PRESSED_ROTATE),
+])
+def test_dial_reports(index, dial, value, event):
+    assert parse_dial_report(report(0x01, index, 0x02, value)) == DialAction(dial=dial, event=event)
+
+
+def test_dial_release_is_ignored():
+    assert parse_dial_report(report(0x01, 0x11, 0x02, 0x00)) is None
+
+
+def test_key_reports_are_not_dials():
+    assert parse_dial_report(report(0x01, 0x00, 0x01, 0x01)) is None
+
+
+class FakeHid:
+    def __init__(self, reports):
+        self.reports = list(reports)
+
+    def read(self, length):
+        return list(self.reports.pop(0)) if self.reports else []
+
+    def close(self):
+        pass
+
+
+def test_device_parses_keys_like_d200_and_dials():
+    device = UlanziD200XDevice(FakeHid([]))
+    key = device._parse_input(report(0x01, 0x04, 0x01, 0x01))
+    assert key == ButtonAction(index=4, pressed=True, state=1)
+    wide = device._parse_input(report(0xc8, 0x0d, 0x01, 0x00))
+    assert wide == ButtonAction(index=13, pressed=False, state=0xc8)
+    assert device._parse_input(report(0x01, 0x13, 0x02, 0x02)) == DialAction(3, DialEvent.ROTATE_LEFT)
+
+
+def test_device_drains_burst_of_reports():
+    burst = [report(0x01, 0x11, 0x02, 0x03)] * 8 + [report(0x01, 0x11, 0x02, 0x00)]
+
+    async def main():
+        device = UlanziD200XDevice(FakeHid(burst))
+        out = []
+        async for cmd in device.read_packet():
+            out.append(cmd)
+            if len(out) == 8:
+                device.close()
+        return out
+
+    out = asyncio.run(main())
+    assert out == [DialAction(1, DialEvent.ROTATE_RIGHT)] * 8
+
+
+# ---- fake deck keyboard mapping ----
+
+def test_fake_key_mapping():
+    assert map_key('1') == ('tap', 0)
+    assert map_key('r') == ('tap', 13)
+    assert map_key('!') == ('hold', 0)
+    assert map_key('a') == ('dial', DialAction(1, DialEvent.ROTATE_LEFT))
+    assert map_key('k') == ('dial', DialAction(3, DialEvent.ROTATE_RIGHT))
+    assert map_key('h') == ('dial', DialAction(2, DialEvent.PRESS))
+    assert map_key('z') is None
+
+
+def test_fake_deck_emits_events_from_stream():
+    import io
+
+    async def main():
+        deck = FakeDeckDevice(stream=io.StringIO('1s\n'), verbose=False)
+        out = []
+        async for cmd in deck.read_packet():
+            out.append(cmd)
+            if len(out) == 3:
+                deck.close()
+                break
+        return out
+
+    out = asyncio.run(main())
+    assert out == [
+        ButtonAction(index=0, pressed=True, state=1),
+        ButtonAction(index=0, pressed=False, state=1),
+        DialAction(1, DialEvent.ROTATE_RIGHT),
+    ]
+
+
+# ---- dial -> HA service mapping ----
+
+class Clock:
+    now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def make_controller(states, **config):
+    clock = Clock()
+    sent = []
+
+    async def send(call):
+        sent.append(call)
+
+    throttle = CoalescingThrottle(send, clock=clock, sleep=lambda s: asyncio.sleep(0))
+    controller = DialController.from_config(
+        [dict(dial=1, entity_id='light.a', **config)],
+        throttle=throttle, get_state=states.get, clock=clock,
+    )
+    return controller, throttle, clock, sent
+
+
+def test_brightness_pct_conversion():
+    assert current_brightness_pct({'state': 'on', 'attributes': {'brightness': 255}}) == 100
+    assert current_brightness_pct({'state': 'on', 'attributes': {'brightness': 128}}) == 50
+    assert current_brightness_pct({'state': 'off', 'attributes': {}}) == 0
+    assert current_brightness_pct(None) == 0
+
+
+def test_rotation_maps_to_light_turn_on():
+    states = {'light.a': {'state': 'on', 'attributes': {'brightness': 128}}}
+
+    async def main():
+        controller, throttle, clock, sent = make_controller(states, step=10)
+        call = controller.handle(DialAction(1, DialEvent.ROTATE_RIGHT))
+        assert call == ServiceCall('light', 'turn_on', {'entity_id': 'light.a', 'brightness_pct': 60})
+        controller.handle(DialAction(1, DialEvent.ROTATE_RIGHT))
+        controller.handle(DialAction(1, DialEvent.ROTATE_LEFT))
+        controller.handle(DialAction(1, DialEvent.ROTATE_RIGHT))
+        assert controller.target('light.a') == 70
+        await throttle.drain()
+        assert sent[-1].service_data['brightness_pct'] == 70
+    asyncio.run(main())
+
+
+def test_rotation_clamps_and_left_to_zero_turns_off():
+    states = {'light.a': {'state': 'on', 'attributes': {'brightness': 13}}}  # ~5 %
+    controller, *_ = make_controller(states)
+
+    async def main():
+        controller.handle(DialAction(1, DialEvent.ROTATE_LEFT))
+        assert controller.target('light.a') == 0
+        assert controller.handle(DialAction(1, DialEvent.ROTATE_LEFT)) is None
+    asyncio.run(main())
+
+
+def test_resyncs_from_ha_after_idle():
+    states = {'light.a': {'state': 'on', 'attributes': {'brightness': 255}}}
+    controller, throttle, clock, sent = make_controller(states)
+
+    async def main():
+        controller.handle(DialAction(1, DialEvent.ROTATE_LEFT))
+        assert controller.target('light.a') == 95
+        states['light.a'] = {'state': 'off', 'attributes': {}}  # changed elsewhere
+        clock.now += 10
+        controller.handle(DialAction(1, DialEvent.ROTATE_RIGHT))
+        assert controller.target('light.a') == 5
+    asyncio.run(main())
+
+
+def test_press_action_and_unmapped_events():
+    states = {}
+    controller, throttle, clock, sent = make_controller(states, press_action={'action': 'light.toggle'})
+
+    async def main():
+        call = controller.handle(DialAction(1, DialEvent.PRESS))
+        assert call == ServiceCall('light', 'toggle', {'entity_id': 'light.a'})
+        assert controller.handle(DialAction(1, DialEvent.PRESSED_ROTATE)) is None
+        assert controller.handle(DialAction(2, DialEvent.ROTATE_RIGHT)) is None  # dial 2 not configured
+    asyncio.run(main())

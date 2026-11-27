@@ -245,6 +245,9 @@ class MainConfig:
 
     system_buttons: Dict[str, Dict] = field(default_factory=lambda: {})
 
+    # D200X dials, see dials.py
+    dials: List[Dict] = field(default_factory=lambda: [])
+
     def __post_init__(self):
         if self.label_style:
             self.label_style = LabelStyleConfig(**self.label_style)
@@ -274,7 +277,7 @@ class MainConfig:
             self.pages[page_id] = page_config
 
     def __eq__(self, other: MainConfig):
-        same = self.brightness == other.brightness and self.label_style == other.label_style and self.sleep == other.sleep and not DeepDiff(self.presets, other.presets)
+        same = self.dials == other.dials and self.brightness == other.brightness and self.label_style == other.label_style and self.sleep == other.sleep and not DeepDiff(self.presets, other.presets)
         if not same:
             return False
 

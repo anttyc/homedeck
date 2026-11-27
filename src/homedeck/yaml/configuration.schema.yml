@@ -590,6 +590,44 @@ properties:
         '\$page.next':
           position: 3
 
+  dials:
+    description: D200X dial mappings (ignored on the D200)
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      properties:
+        dial:
+          type: integer
+          minimum: 1
+          maximum: 3
+          description: Dial number, 1 = leftmost
+        entity_id:
+          $ref: '#/$defs/EntityId'
+          description: Light whose brightness the dial controls
+        step:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: Brightness percent per detent (default 5)
+        min_interval:
+          type: number
+          minimum: 1
+          description: Minimum seconds between calls to this light (default 1.2; Yeelight allows 60/min)
+        press_action:
+          type: object
+          additionalProperties: false
+          properties:
+            action:
+              type: string
+            data:
+              type: object
+          required:
+            - action
+      required:
+        - dial
+        - entity_id
+
   pages:
     type: object
     additionalProperties: false

@@ -51,6 +51,10 @@ class Configuration:
         return self._config.label_style
 
     @property
+    def dials(self):
+        return self._config.dials
+
+    @property
     def sleep(self):
         return self._config.sleep
 

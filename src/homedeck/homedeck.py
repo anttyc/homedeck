@@ -11,15 +11,17 @@ from dataclasses import asdict
 import yaml
 from dotenv import load_dotenv
 from strmdck.device import ButtonAction
-from strmdck.device_manager import auto_connect
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
 from .configuration import Configuration
+from .devices import DialAction, connect_device, get_model
+from .dials import DialController, ServiceCall
 from .elements import InteractionType, PageElement
 from .enums import SleepStatus
 from .event_bus import EventName, event_bus
 from .home_assistant import HomeAssistantWebSocket
+from .throttle import CoalescingThrottle
 from .utils import deep_merge
 
 load_dotenv()
@@ -55,9 +57,14 @@ class HomeDeck:
                 raise ValueError('configuration.yml file deleted')
         '''
 
-    def __init__(self, vendor_id: int = 0x2207, product_id: int = 0x0019):
+    def __init__(self, vendor_id: int = 0x2207, product_id: int = 0x0019, model: str = None):
         self._vendor_id = vendor_id
         self._product_id = product_id
+        self._model = get_model(model)
+
+        # Lives across reloads/reconnects so per-light rate history is kept
+        self._dial_throttle = CoalescingThrottle(self._send_service_call)
+        self._dials = None
 
         self._configuration_observer = None
         script_dir = os.path.dirname(os.path.realpath(__file__))
@@ -100,8 +107,18 @@ class HomeDeck:
         self._device.set_brightness(configuration.brightness)
         self._device.set_label_style(asdict(configuration.label_style))
 
+        self._dials = DialController.from_config(
+            configuration.dials,
+            throttle=self._dial_throttle,
+            get_state=lambda entity_id: self._ha.all_states.get(entity_id) if self._ha else None,
+        )
+
         self.page_go_to('$root', 1, append_stack=True)
         return True
+
+    async def _send_service_call(self, call: ServiceCall):
+        print('🎛️', call.domain, call.service, call.service_data)
+        await self.call_ha_service(domain=call.domain, service=call.service, service_data=call.service_data)
 
     async def call_ha_service(self, *, domain: str, service: str, service_data: dict):
         try:
@@ -169,7 +186,9 @@ class HomeDeck:
                 await self._on_interacted(InteractionType.HOLD, button_index, button_state)
 
         async for command in self._device.read_packet():
-            if isinstance(command, ButtonAction):
+            if isinstance(command, DialAction):
+                await self._on_dial(command)
+            elif isinstance(command, ButtonAction):
                 self._last_action_time = time.time()
 
                 button_index = command.index
@@ -254,6 +273,23 @@ class HomeDeck:
         self._sleep_status = SleepStatus.SLEEP
         self._last_action_time = time.time()
 
+    async def _on_dial(self, action: DialAction):
+        self._last_action_time = time.time()
+        print('🎛️', action.dial, action.event.value)
+
+        if self._configuration and self._configuration.sleep and self._sleep_status != SleepStatus.WAKE:
+            was_sleeping = self._sleep_status == SleepStatus.SLEEP
+            if was_sleeping:
+                self.force_reload_current_page()
+                self._device.restore_small_window()
+            self._wake_up()
+            if was_sleeping:
+                # Like keys: the input that wakes the deck is not acted on
+                return
+
+        if self._dials:
+            self._dials.handle(action)
+
     async def _on_interacted(self, interaction: InteractionType, index: int, state: object):
         print('👆', interaction.value, index, state)
 
@@ -306,7 +342,7 @@ class HomeDeck:
                 device = None
                 while True:
                     try:
-                        device = auto_connect()
+                        device = connect_device(self._model)
                         if device:
                             self._device = device
                             print('Device connected')
