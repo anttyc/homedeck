@@ -23,8 +23,11 @@ from .home_assistant import HomeAssistantWebSocket
 from .utils import deep_merge
 
 load_dotenv()
-HA_HOST = os.getenv('HA_HOST')
-HA_ACCESS_TOKEN = os.getenv('HA_ACCESS_TOKEN')
+HA_HOST = os.getenv('HA_HOST') or ''
+# Accept http(s):// hosts too; the websocket client needs ws(s)://
+if HA_HOST.startswith('http'):
+    HA_HOST = 'ws' + HA_HOST[len('http'):]
+HA_ACCESS_TOKEN = os.getenv('HA_ACCESS_TOKEN') or os.getenv('HA_TOKEN')
 
 
 class HomeDeck:
